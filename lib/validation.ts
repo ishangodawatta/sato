@@ -29,6 +29,14 @@ export function isSupportedAudioFile(name: string, type: string): boolean {
   return VALID_AUDIO_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
 }
 
+/**
+ * Chooses which of several dropped files to use: the first supported audio file,
+ * or else the first file, so that the caller can explain why it was rejected.
+ */
+export function pickAudioFile<T extends { name: string; type: string }>(files: readonly T[]): T | undefined {
+  return files.find(({ name, type }) => isSupportedAudioFile(name, type)) ?? files[0]
+}
+
 export const eqAudioMetadataSchema = z
   .object({
     name: z.string().trim().min(1, "Audio file name is required.").max(MAX_AUDIO_FILENAME_CHARS),

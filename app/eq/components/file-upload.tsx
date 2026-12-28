@@ -5,7 +5,7 @@ import type React from "react"
 import { useCallback, useState } from "react"
 import { Upload, FileAudio, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { eqAudioMetadataSchema } from "@/lib/validation"
+import { eqAudioMetadataSchema, pickAudioFile } from "@/lib/validation"
 
 interface FileUploadProps {
   onFileSelect: (file: File) => void
@@ -51,7 +51,7 @@ export function FileUpload({ onFileSelect }: FileUploadProps) {
       e.preventDefault()
       setIsDragOver(false)
 
-      const file = e.dataTransfer.files[0]
+      const file = pickAudioFile(Array.from(e.dataTransfer.files))
       if (file) {
         validateAndSelect(file)
       }
