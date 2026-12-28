@@ -3,6 +3,7 @@
 import type React from "react"
 import { createContext, useContext, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
+import { removeLegacySessions } from "@/lib/legacy-session"
 import { createClient } from "@/lib/supabase/client"
 
 type AuthContextType = {
@@ -49,6 +50,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       authListener?.subscription.unsubscribe()
     }
   }, [supabase.auth])
+
+  useEffect(() => {
+    try {
+      removeLegacySessions(window.localStorage)
+    } catch {
+      // Reading localStorage throws when the browser blocks storage
+    }
+  }, [])
 
   const signIn = async (email: string, password: string) => {
     setIsLoading(true)

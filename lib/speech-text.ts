@@ -5,6 +5,7 @@ import { MAX_SPEECH_CHARS } from "./validation.ts"
  *
  * The markup characters are removed rather than escaped, so that the result does
  * not depend on whether the voice model decodes entities or reads them aloud.
+ * Returns an empty string if nothing else is left.
  */
 export function toSpeechMarkup(text: string): string {
   const plain = stripMarkup(text)

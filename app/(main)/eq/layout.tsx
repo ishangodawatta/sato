@@ -1,6 +1,6 @@
 import type React from "react"
 import { redirect } from "next/navigation"
-import ProtectedRoute from "@/app/protected-route"
+import ProtectedRoute from "@/app/(main)/protected-route"
 import { AuthUnavailable } from "@/components/auth-unavailable"
 import { getAuthState } from "@/lib/auth"
 

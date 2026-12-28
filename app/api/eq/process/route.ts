@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import type { EQBand, EQSuggestion } from "@/app/eq/page"
+import type { EQBand, EQSuggestion } from "@/app/(main)/eq/page"
 import { getAuthState } from "@/lib/auth"
 import { eqAudioMetadataSchema } from "@/lib/validation"
 
