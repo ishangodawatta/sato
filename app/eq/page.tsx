@@ -15,6 +15,7 @@ import { ThemeToggleButton } from "@/components/theme-toggle"
 import { EQChart } from "@/app/eq/components/eq-chart"
 import { FileUpload } from "@/app/eq/components/file-upload"
 import { AudioPlayer } from "@/app/eq/components/audio-player"
+import { eqAudioMetadataSchema } from "@/lib/validation"
 
 export interface EQBand {
   frequency: number
@@ -88,6 +89,16 @@ export default function EQPage() {
   }, [isPlaying])
 
   const handleFileSelect = useCallback(async (file: File) => {
+    const validation = eqAudioMetadataSchema.safeParse({
+      name: file.name,
+      size: file.size,
+      type: file.type,
+    })
+    if (!validation.success) {
+      alert(validation.error.issues[0]?.message ?? "Invalid audio file.")
+      return
+    }
+
     console.log("Loading file:", file.name)
     setAudioFile(file)
 
@@ -137,24 +148,37 @@ export default function EQPage() {
     }, 200)
 
     try {
-      const formData = new FormData()
-      formData.append("audio", audioFile)
-
       const response = await fetch("/api/eq/process", {
         method: "POST",
-        body: formData,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: audioFile.name,
+          size: audioFile.size,
+          type: audioFile.type,
+        }),
       })
 
       if (!response.ok) {
-        throw new Error("Failed to process audio")
+        let message = "Failed to process audio"
+        try {
+          const errorBody = (await response.json()) as { error?: string }
+          if (typeof errorBody.error === "string" && errorBody.error.length > 0) {
+            message = errorBody.error
+          }
+        } catch {
+          // Keep default message when the response is not JSON
+        }
+        throw new Error(message)
       }
 
-      const result = await response.json()
+      const result: EQSuggestion = await response.json()
       setEqSuggestion(result)
       setProcessingProgress(100)
     } catch (error) {
       console.error("Error processing audio:", error)
-      alert("Error processing audio. Please try again.")
+      alert(error instanceof Error ? error.message : "Error processing audio. Please try again.")
     } finally {
       clearInterval(progressInterval)
       setIsProcessing(false)

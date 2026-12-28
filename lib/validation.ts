@@ -6,6 +6,46 @@ export const MAX_MESSAGES = 20
 export const MAX_MESSAGE_CHARS = 2000
 export const MAX_SPEECH_CHARS = 2500
 
+export const MAX_AUDIO_FILE_BYTES = 50 * 1024 * 1024
+export const MAX_AUDIO_FILENAME_CHARS = 512
+export const MAX_AUDIO_MIME_CHARS = 128
+
+export const VALID_AUDIO_MIME_TYPES = [
+  "audio/mpeg",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/mp3",
+  "audio/wave",
+] as const
+
+export const VALID_AUDIO_EXTENSIONS = [".mp3", ".wav"] as const
+
+export function isSupportedAudioFile(name: string, type: string): boolean {
+  const baseMime = type.split(";")[0]?.trim().toLowerCase() ?? ""
+  if ((VALID_AUDIO_MIME_TYPES as readonly string[]).includes(baseMime)) {
+    return true
+  }
+  const lowerName = name.trim().toLowerCase()
+  return VALID_AUDIO_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
+}
+
+export const eqAudioMetadataSchema = z
+  .object({
+    name: z.string().trim().min(1, "Audio file name is required.").max(MAX_AUDIO_FILENAME_CHARS),
+    size: z
+      .number()
+      .int("Audio file size must be a whole number of bytes.")
+      .positive("Audio file must not be empty.")
+      .max(MAX_AUDIO_FILE_BYTES, "File too large. Maximum size is 50MB."),
+    type: z.string().trim().max(MAX_AUDIO_MIME_CHARS).default(""),
+  })
+  .refine((data) => isSupportedAudioFile(data.name, data.type), {
+    message: "Invalid file type. Please upload MP3 or WAV files.",
+    path: ["type"],
+  })
+
+export type EQAudioMetadata = z.infer<typeof eqAudioMetadataSchema>
+
 // "system" is deliberately absent: only the server may set the system prompt.
 const messageSchema = z.object({
   role: z.enum(["user", "assistant"]),
