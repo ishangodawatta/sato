@@ -46,8 +46,8 @@ export async function middleware(request: NextRequest) {
   return response
 }
 
-// API routes check the user themselves. Leaving them out avoids passing large
-// audio uploads through the middleware, where newer Next.js versions limit the body size.
+// API routes are left out: they check the user themselves and answer with a JSON
+// status code, where the middleware would redirect to an HTML page.
 export const config = {
   matcher: ["/", "/eq/:path*", "/chat/:path*"],
 }
