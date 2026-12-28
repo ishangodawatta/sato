@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/components/ui/card"
 import { SatoLogo } from "@/components/sato-logo"
 import { generateText, generateSpeech } from "@/app/actions"
+import { MAX_MESSAGE_CHARS } from "@/lib/validation"
 import {
   appendChatMessage,
   beginListeningSession,
@@ -643,6 +644,11 @@ export default function Sato() {
                     }`}
                   >
                     {message.content}
+                    {message.role === "user" && message.content.length > MAX_MESSAGE_CHARS && (
+                      <p className="mt-2 text-xs italic">
+                        Too long: only the first {MAX_MESSAGE_CHARS} characters were sent.
+                      </p>
+                    )}
                   </div>
                 </div>
               ))
