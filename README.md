@@ -23,3 +23,16 @@ Tech for chatbot (the speaker will run this in the background):
 
 Other tech:
 1. Supabase for user authentication and database
+
+## Setup
+
+1. Copy `.env.example` to `.env.local` and fill in the four values. All are required; the build fails if either Supabase variable is missing.
+2. Run `pnpm install`, then `pnpm dev`.
+
+Unit tests: `node --test lib/validation.test.mjs lib/supabase/env.test.mjs` (Node 22.18 or later).
+
+## Authentication
+
+Supabase sessions are stored in cookies through `@supabase/ssr`, so the server can check them. `middleware.ts` refreshes the session and redirects signed-out requests for `/eq` and `/chat`. The layouts, server actions (`app/actions.ts`) and `POST /api/eq/process` each verify the user again through `lib/auth.ts`. Any new server action or API route must do the same.
+
+There is no rate limiting, so a signed-in user can make unlimited calls within the per-request limits in `lib/validation.ts`.
