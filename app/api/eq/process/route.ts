@@ -1,12 +1,26 @@
 import { type NextRequest, NextResponse } from "next/server"
 import type { EQSuggestion } from "@/app/eq/page"
+import { getAuthenticatedUser } from "@/lib/auth"
+
+const MAX_FILE_BYTES = 50 * 1024 * 1024
+// Allows for the multipart boundaries and headers around the file
+const MAX_BODY_BYTES = MAX_FILE_BYTES + 1024 * 1024
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData()
-    const audioFile = formData.get("audio") as File
+    // Check before reading the body, so that rejected requests cost almost nothing
+    if (!(await getAuthenticatedUser())) {
+      return NextResponse.json({ error: "Unauthorised" }, { status: 401 })
+    }
 
-    if (!audioFile) {
+    if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: "File too large. Maximum size is 50MB." }, { status: 400 })
+    }
+
+    const formData = await request.formData()
+    const audioFile = formData.get("audio")
+
+    if (!(audioFile instanceof File)) {
       return NextResponse.json({ error: "No audio file provided" }, { status: 400 })
     }
 
@@ -22,7 +36,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Check file size (max 50MB)
-    if (audioFile.size > 50 * 1024 * 1024) {
+    if (audioFile.size > MAX_FILE_BYTES) {
       return NextResponse.json({ error: "File too large. Maximum size is 50MB." }, { status: 400 })
     }
 
