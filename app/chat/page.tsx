@@ -215,6 +215,10 @@ export default function Sato() {
         if (speech.status !== "ok") {
           throw new Error("The sign-in service is unavailable")
         }
+        if (!speech.value) {
+          setStatus("idle")
+          return
+        }
 
         const audioSource = `data:audio/mp3;base64,${speech.value}`
         audioSourceRef.current = audioSource
@@ -551,6 +555,10 @@ export default function Sato() {
             }
             if (speech.status !== "ok") {
               throw new Error("The sign-in service is unavailable")
+            }
+            if (!speech.value) {
+              setStatus("idle")
+              return
             }
             const audioSource = `data:audio/mp3;base64,${speech.value}`
             audioSourceRef.current = audioSource

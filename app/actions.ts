@@ -40,11 +40,13 @@ export async function generateText(messages: Message[]): Promise<ActionResult> {
   }
 }
 
+/** The value is base64 audio, or empty if the text has nothing to speak. */
 export async function generateSpeech(text: string): Promise<ActionResult> {
   const { status } = await getAuthState()
   if (status !== "authenticated") return { status }
 
-  const speechText = parseInput(speechTextSchema, text)
+  const speechMarkup = toSpeechMarkup(parseInput(speechTextSchema, text))
+  if (!speechMarkup) return { status: "ok", value: "" }
 
   try {
     // Use Adam voice - more lively male voice with good balance
@@ -76,7 +78,7 @@ export async function generateSpeech(text: string): Promise<ActionResult> {
         "xi-api-key": API_KEY,
       },
       body: JSON.stringify({
-        text: toSpeechMarkup(speechText),
+        text: speechMarkup,
         model_id: "eleven_turbo_v2",
         voice_settings: voiceSettings,
         ...modulation,
