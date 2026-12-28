@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import type { EQBand } from "@/app/eq/page"
+import type { EQBand } from "@/app/(main)/eq/page"
 
 interface EQChartProps {
   bands: EQBand[]
