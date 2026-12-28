@@ -5,7 +5,8 @@ import { Mic, MicOff, Volume2, VolumeX, Loader2, LogOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/components/ui/card"
 import { SatoLogo } from "@/components/sato-logo"
-import { generateText, generateSpeech, type Message } from "@/app/actions"
+import { generateText, generateSpeech } from "@/app/actions"
+import { limitHistory, type Message } from "@/lib/validation"
 import { useAuth } from "@/context/auth-provider"
 import { ThemeToggleButton } from "@/components/theme-toggle"
 
@@ -317,10 +318,10 @@ export default function Sato() {
     setIsProcessing(true)
 
     try {
-      // Create messages array for API call
-      const messagesForAPI = [...messages, userMessage]
+      // Create messages array for API call, within the limits the server enforces
+      const messagesForAPI = limitHistory([...messages, userMessage])
 
-      // Generate text response with full conversation history
+      // Generate text response with recent conversation history
       const response = await generateText(messagesForAPI)
 
       // Add assistant response to conversation history

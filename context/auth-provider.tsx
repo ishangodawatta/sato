@@ -2,8 +2,8 @@
 
 import type React from "react"
 import { createContext, useContext, useEffect, useState } from "react"
-import { createClient } from "@supabase/supabase-js"
 import { useRouter } from "next/navigation"
+import { createClient } from "@/lib/supabase/client"
 
 type AuthContextType = {
   isAuthenticated: boolean
@@ -19,10 +19,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const router = useRouter()
 
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
-  )
+  // Lazy initialiser: one client for the lifetime of the provider, not one per render.
+  const [supabase] = useState(createClient)
 
   useEffect(() => {
     // Check initial session
@@ -60,6 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!error) {
         router.push("/eq")
+        router.refresh()
       }
 
       return { error }
@@ -70,9 +69,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     setIsLoading(true)
-    await supabase.auth.signOut()
-    router.push("/")
-    setIsLoading(false)
+    try {
+      await supabase.auth.signOut()
+      router.push("/")
+      router.refresh()
+    } finally {
+      setIsLoading(false)
+    }
   }
 
   return <AuthContext.Provider value={{ isAuthenticated, isLoading, signIn, signOut }}>{children}</AuthContext.Provider>
