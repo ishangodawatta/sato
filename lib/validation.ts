@@ -54,7 +54,13 @@ const messageSchema = z.object({
 
 export type Message = z.infer<typeof messageSchema>
 
-export const messagesSchema = z.array(messageSchema).min(1).max(MAX_MESSAGES)
+// Zod 3 parses every element of an array even when it is too long, so check the
+// length first. pipe() stops here if the check fails.
+export const messagesSchema = z
+  .custom<Message[]>((value) => Array.isArray(value) && value.length >= 1 && value.length <= MAX_MESSAGES, {
+    message: `Expected between 1 and ${MAX_MESSAGES} messages.`,
+  })
+  .pipe(z.array(messageSchema))
 
 export const speechTextSchema = z.string().trim().min(1).max(MAX_SPEECH_CHARS)
 
