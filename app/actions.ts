@@ -4,7 +4,7 @@ import { generateText as aiGenerateText } from "ai"
 import { openai } from "@ai-sdk/openai"
 import type { VoiceSettings } from "elevenlabs/api"
 import type { ZodType } from "zod"
-import { getAuthenticatedUser } from "@/lib/auth"
+import { getAuthState } from "@/lib/auth"
 import { toSpeechMarkup } from "@/lib/speech-text"
 import { type Message, messagesSchema, speechTextSchema } from "@/lib/validation"
 
@@ -95,7 +95,7 @@ export async function generateSpeech(text: string): Promise<string> {
 }
 
 async function requireUser(): Promise<void> {
-  if (!(await getAuthenticatedUser())) throw new Error("Unauthorised")
+  if ((await getAuthState()).status !== "authenticated") throw new Error("Unauthorised")
 }
 
 function parseInput<T>(schema: ZodType<T>, input: unknown): T {

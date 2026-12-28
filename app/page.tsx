@@ -54,9 +54,18 @@ export default function LoginPage() {
     )
   }
 
-  // If authenticated, don't render the login form (will redirect)
+  // Usually visible only for a moment. The plain link reloads the page, which
+  // recovers if the redirect does not complete.
   if (isAuthenticated) {
-    return null
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center space-y-4 text-center">
+        <SatoLogo />
+        <p className="text-muted-foreground">You are signed in. Opening the app...</p>
+        <a href="/eq" className="text-sm underline">
+          Continue if nothing happens
+        </a>
+      </div>
+    )
   }
 
   return (

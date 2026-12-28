@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@supabase/ssr"
+import { isAuthUnavailable } from "@/lib/auth-error"
 import { getSupabaseEnv } from "@/lib/supabase/env"
 
 const PROTECTED_PATHS = ["/eq", "/chat"]
@@ -27,6 +28,18 @@ export async function middleware(request: NextRequest) {
 
   const { pathname } = request.nextUrl
   const isProtected = PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))
+
+  if (isAuthUnavailable(error)) {
+    const unavailable = isProtected
+      ? NextResponse.rewrite(new URL("/auth-unavailable", request.url), { status: 503 })
+      : NextResponse.next()
+
+    // Keep tokens that were refreshed before the failure. Otherwise leave the
+    // cookies alone: supabase-js deletes the session when a refresh gets a 429 or 500.
+    const cookies = response.cookies.getAll()
+    if (cookies.some(({ value }) => value)) cookies.forEach((cookie) => unavailable.cookies.set(cookie))
+    return unavailable
+  }
 
   if (isProtected) {
     const redirect = NextResponse.redirect(new URL("/", request.url))

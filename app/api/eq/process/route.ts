@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import type { EQBand, EQSuggestion } from "@/app/eq/page"
-import { getAuthenticatedUser } from "@/lib/auth"
+import { getAuthState } from "@/lib/auth"
 import { eqAudioMetadataSchema } from "@/lib/validation"
 
 // Metadata-only JSON payload; reject oversized bodies before parsing
@@ -9,7 +9,14 @@ const MAX_METADATA_BODY_BYTES = 4 * 1024
 export async function POST(request: NextRequest) {
   try {
     // Check before reading the body, so that rejected requests cost almost nothing
-    if (!(await getAuthenticatedUser())) {
+    const { status } = await getAuthState()
+    if (status === "unavailable") {
+      return NextResponse.json(
+        { error: "The sign-in service is temporarily unavailable. Please try again shortly." },
+        { status: 503 },
+      )
+    }
+    if (status !== "authenticated") {
       return NextResponse.json({ error: "Unauthorised" }, { status: 401 })
     }
 
