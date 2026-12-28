@@ -593,6 +593,8 @@ export default function Sato() {
       audioRef.current.pause()
       audioRef.current.currentTime = 0
       setIsPlaying(false)
+      // Pausing does not fire onended. A reply still being prepared stays "processing".
+      if (isPlaying) setStatus("idle")
     }
 
     setSignOutFailed(false)
