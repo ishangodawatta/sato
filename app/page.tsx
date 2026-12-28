@@ -19,6 +19,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [sessionEnded, setSessionEnded] = useState(false)
+
+  useEffect(() => {
+    setSessionEnded(new URLSearchParams(window.location.search).get("reason") === "session-ended")
+  }, [])
 
   // Redirect if already authenticated
   useEffect(() => {
@@ -54,9 +59,18 @@ export default function LoginPage() {
     )
   }
 
-  // If authenticated, don't render the login form (will redirect)
+  // Usually visible only for a moment. The plain link reloads the page, which
+  // recovers if the redirect does not complete.
   if (isAuthenticated) {
-    return null
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center space-y-4 text-center">
+        <SatoLogo />
+        <p className="text-muted-foreground">You are signed in. Opening the app...</p>
+        <a href="/eq" className="text-sm underline">
+          Continue if nothing happens
+        </a>
+      </div>
+    )
   }
 
   return (
@@ -73,6 +87,11 @@ export default function LoginPage() {
           </div>
         </CardHeader>
         <CardContent className="pt-6 pb-6">
+          {sessionEnded && !error && (
+            <Alert className="mb-4">
+              <AlertDescription>Your session has ended. Please sign in again.</AlertDescription>
+            </Alert>
+          )}
           {error && (
             <Alert variant="destructive" className="mb-4">
               <AlertDescription>{error}</AlertDescription>

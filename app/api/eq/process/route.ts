@@ -1,38 +1,60 @@
 import { type NextRequest, NextResponse } from "next/server"
-import type { EQSuggestion } from "@/app/eq/page"
+import type { EQBand, EQSuggestion } from "@/app/eq/page"
+import { getAuthState } from "@/lib/auth"
+import { eqAudioMetadataSchema } from "@/lib/validation"
+
+// Metadata-only JSON payload; reject oversized bodies before parsing
+const MAX_METADATA_BODY_BYTES = 4 * 1024
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData()
-    const audioFile = formData.get("audio") as File
-
-    if (!audioFile) {
-      return NextResponse.json({ error: "No audio file provided" }, { status: 400 })
+    // Check before reading the body, so that rejected requests cost almost nothing
+    const { status } = await getAuthState()
+    if (status === "unavailable") {
+      return NextResponse.json(
+        { error: "The sign-in service is temporarily unavailable. Please try again shortly." },
+        { status: 503 },
+      )
+    }
+    if (status !== "authenticated") {
+      return NextResponse.json({ error: "Unauthorised" }, { status: 401 })
     }
 
-    // Validate file type
-    const validTypes = ["audio/mpeg", "audio/wav", "audio/mp3", "audio/wave"]
-    const isValidType =
-      validTypes.some((type) => audioFile.type.includes(type)) ||
-      audioFile.name.toLowerCase().endsWith(".mp3") ||
-      audioFile.name.toLowerCase().endsWith(".wav")
-
-    if (!isValidType) {
-      return NextResponse.json({ error: "Invalid file type. Please upload MP3 or WAV files." }, { status: 400 })
+    const contentLength = Number(request.headers.get("content-length"))
+    if (Number.isFinite(contentLength) && contentLength > MAX_METADATA_BODY_BYTES) {
+      return NextResponse.json({ error: "Request body too large." }, { status: 413 })
     }
 
-    // Check file size (max 50MB)
-    if (audioFile.size > 50 * 1024 * 1024) {
-      return NextResponse.json({ error: "File too large. Maximum size is 50MB." }, { status: 400 })
+    let rawBody: string
+    try {
+      rawBody = await request.text()
+    } catch {
+      return NextResponse.json({ error: "Invalid request body." }, { status: 400 })
     }
 
-    // Simulate processing delay based on file size
-    const processingTime = Math.min(3000, Math.max(1000, (audioFile.size / 1024 / 1024) * 500))
-    await new Promise((resolve) => setTimeout(resolve, processingTime))
+    if (Buffer.byteLength(rawBody, "utf8") > MAX_METADATA_BODY_BYTES) {
+      return NextResponse.json({ error: "Request body too large." }, { status: 413 })
+    }
 
-    // Enhanced genre detection
-    const fileName = audioFile.name.toLowerCase()
-    const fileSize = audioFile.size
+    let body: unknown
+    try {
+      body = JSON.parse(rawBody)
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 })
+    }
+
+    const parsed = eqAudioMetadataSchema.safeParse(body)
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid audio file metadata." },
+        { status: 400 },
+      )
+    }
+
+    const { name, size: fileSize } = parsed.data
+
+    // Enhanced genre detection based on declared file metadata
+    const fileName = name.toLowerCase()
 
     let genre = "Pop/Vocal" // Default
     let confidence = 0.6
@@ -73,7 +95,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Generate EQ suggestions with more variety
-    const suggestions: Record<string, any> = {
+    const suggestions: Record<string, EQBand[]> = {
       "Rock/Metal": [
         { frequency: 32, gain: 2, q: 0.7, type: "lowshelf" },
         { frequency: 64, gain: 1, q: 1, type: "peaking" },

@@ -5,6 +5,7 @@ import type React from "react"
 import { useCallback, useState } from "react"
 import { Upload, FileAudio, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { eqAudioMetadataSchema, pickAudioFile } from "@/lib/validation"
 
 interface FileUploadProps {
   onFileSelect: (file: File) => void
@@ -13,6 +14,27 @@ interface FileUploadProps {
 export function FileUpload({ onFileSelect }: FileUploadProps) {
   const [isDragOver, setIsDragOver] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const validateAndSelect = useCallback(
+    (file: File) => {
+      const result = eqAudioMetadataSchema.safeParse({
+        name: file.name,
+        size: file.size,
+        type: file.type,
+      })
+
+      if (!result.success) {
+        setErrorMessage(result.error.issues[0]?.message ?? "Invalid audio file.")
+        return
+      }
+
+      setErrorMessage(null)
+      setSelectedFile(file)
+      onFileSelect(file)
+    },
+    [onFileSelect],
+  )
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault()
@@ -29,35 +51,29 @@ export function FileUpload({ onFileSelect }: FileUploadProps) {
       e.preventDefault()
       setIsDragOver(false)
 
-      const files = Array.from(e.dataTransfer.files)
-      const audioFile = files.find(
-        (file) =>
-          file.type.startsWith("audio/") ||
-          file.name.toLowerCase().endsWith(".mp3") ||
-          file.name.toLowerCase().endsWith(".wav"),
-      )
-
-      if (audioFile) {
-        setSelectedFile(audioFile)
-        onFileSelect(audioFile)
+      const file = pickAudioFile(Array.from(e.dataTransfer.files))
+      if (file) {
+        validateAndSelect(file)
       }
     },
-    [onFileSelect],
+    [validateAndSelect],
   )
 
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0]
       if (file) {
-        setSelectedFile(file)
-        onFileSelect(file)
+        validateAndSelect(file)
       }
+      // Reset the input so selecting the same file again triggers onChange
+      e.target.value = ""
     },
-    [onFileSelect],
+    [validateAndSelect],
   )
 
   const clearFile = useCallback(() => {
     setSelectedFile(null)
+    setErrorMessage(null)
   }, [])
 
   return (
@@ -89,11 +105,22 @@ export function FileUpload({ onFileSelect }: FileUploadProps) {
             <label className="cursor-pointer">
               <FileAudio className="h-4 w-4 mr-2" />
               Browse Files
-              <input type="file" accept="audio/*,.mp3,.wav" onChange={handleFileSelect} className="hidden" />
+              <input
+                type="file"
+                accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"
+                onChange={handleFileSelect}
+                className="hidden"
+              />
             </label>
           </Button>
         </div>
       </div>
+
+      {errorMessage && (
+        <p role="alert" className="text-sm text-destructive">
+          {errorMessage}
+        </p>
+      )}
 
       {selectedFile && (
         <div className="flex items-center justify-between p-3 bg-muted rounded-lg">

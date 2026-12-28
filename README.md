@@ -23,3 +23,18 @@ Tech for chatbot (the speaker will run this in the background):
 
 Other tech:
 1. Supabase for user authentication and database
+
+## Setup
+
+1. Copy `.env.example` to `.env.local` and fill in the four values. All are required; the build fails if either Supabase variable is missing.
+2. Run `pnpm install`, then `pnpm dev`. Use the pnpm version set by `packageManager` in `package.json`: other major versions may not apply the security overrides.
+
+Checks: `pnpm typecheck` and `pnpm test` (Node 22.18 or later). CI runs both, then `pnpm build`.
+
+## Authentication
+
+Supabase sessions are stored in cookies through `@supabase/ssr`, so the server can check them. `middleware.ts` refreshes the session and redirects signed-out requests for `/eq` and `/chat`. The layouts, server actions (`app/actions.ts`) and `POST /api/eq/process` each verify the user again through `lib/auth.ts`. Any new server action or API route must do the same.
+
+Any account in the Supabase project can use the paid OpenAI and ElevenLabs endpoints; there is no allow-list. The anon key is public, so accounts can be created through the Supabase API even though this app has no sign-up page. Before deploying, disable both public sign-ups and anonymous sign-ins in the Supabase project's authentication settings.
+
+There is no rate limiting yet, so a signed-in user can make unlimited calls within the per-request limits in `lib/validation.ts`.

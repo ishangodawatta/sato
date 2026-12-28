@@ -2,14 +2,16 @@
 
 import type React from "react"
 import { createContext, useContext, useEffect, useState } from "react"
-import { createClient } from "@supabase/supabase-js"
 import { useRouter } from "next/navigation"
+import { createClient } from "@/lib/supabase/client"
 
 type AuthContextType = {
   isAuthenticated: boolean
   isLoading: boolean
   signIn: (email: string, password: string) => Promise<{ error: any }>
-  signOut: () => Promise<void>
+  signOut: () => Promise<{ error: Error | null }>
+  /** Call when the server reports that the session is no longer valid. */
+  endSession: () => void
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -19,10 +21,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const router = useRouter()
 
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
-  )
+  // Lazy initialiser: one client for the lifetime of the provider, not one per render.
+  const [supabase] = useState(createClient)
 
   useEffect(() => {
     // Check initial session
@@ -60,6 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!error) {
         router.push("/eq")
+        router.refresh()
       }
 
       return { error }
@@ -68,14 +69,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const signOut = async () => {
-    setIsLoading(true)
-    await supabase.auth.signOut()
+  // Does not set isLoading: that would unmount the page that has to show a failure.
+  const signOut = async (): Promise<{ error: Error | null }> => {
+    try {
+      // On failure supabase-js keeps the session, whatever the scope, so there is no
+      // local sign-out to fall back on.
+      const { error } = await supabase.auth.signOut()
+      if (error) return { error }
+    } catch (error) {
+      return { error: error instanceof Error ? error : new Error("Sign-out failed") }
+    }
+
     router.push("/")
-    setIsLoading(false)
+    router.refresh()
+    return { error: null }
   }
 
-  return <AuthContext.Provider value={{ isAuthenticated, isLoading, signIn, signOut }}>{children}</AuthContext.Provider>
+  // A full page load, because this provider still believes the user is signed in.
+  // The middleware removes any refused session cookie on the way.
+  const endSession = () => window.location.assign("/?reason=session-ended")
+
+  return (
+    <AuthContext.Provider value={{ isAuthenticated, isLoading, signIn, signOut, endSession }}>
+      {children}
+    </AuthContext.Provider>
+  )
 }
 
 export const useAuth = () => {
