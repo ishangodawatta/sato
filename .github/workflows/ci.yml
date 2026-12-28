@@ -27,10 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # pnpm 9 matches the lockfile and reads the overrides in package.json.
+      # The pnpm version comes from packageManager in package.json.
       - uses: pnpm/action-setup@v6
-        with:
-          version: 9
 
       # The unit tests import TypeScript directly, which needs Node 22.18 or later.
       - uses: actions/setup-node@v7

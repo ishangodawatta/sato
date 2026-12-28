@@ -27,7 +27,7 @@ Other tech:
 ## Setup
 
 1. Copy `.env.example` to `.env.local` and fill in the four values. All are required; the build fails if either Supabase variable is missing.
-2. Run `pnpm install`, then `pnpm dev`.
+2. Run `pnpm install`, then `pnpm dev`. Use the pnpm version set by `packageManager` in `package.json`: other major versions may not apply the security overrides.
 
 Checks: `pnpm typecheck` and `pnpm test` (Node 22.18 or later). CI runs both, then `pnpm build`.
 
