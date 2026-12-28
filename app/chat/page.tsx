@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { Mic, MicOff, Volume2, VolumeX, Loader2, LogOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/components/ui/card"
@@ -10,12 +10,205 @@ import { limitHistory, type Message } from "@/lib/validation"
 import { useAuth } from "@/context/auth-provider"
 import { ThemeToggleButton } from "@/components/theme-toggle"
 
-// Declare SpeechRecognition type to avoid Typescript errors
-declare global {
-  interface Window {
-    SpeechRecognition: any
-    webkitSpeechRecognition: any
+const SILENCE_CHECK_INTERVAL_MS = 300
+const SPEECH_SILENCE_TIMEOUT_MS = 1500
+const NO_SPEECH_IDLE_TIMEOUT_MS = 2000
+const RECOGNITION_END_SILENCE_MS = 1000
+const SPEECH_END_DELAY_MS = 1000
+const NO_SPEECH_ERROR_TIMEOUT_MS = 3000
+
+const ERROR_REPLY_TEXT = "Sorry, I encountered an error processing your request."
+
+interface ChatMessage extends Message {
+  id: string
+}
+
+interface VoiceSessionState {
+  utteranceId: number
+  isListening: boolean
+  isProcessing: boolean
+  speechDetected: boolean
+  baseTranscript: string
+  transcript: string
+  lastSpeechAt: number
+}
+
+interface TranscriptUpdateResult {
+  state: VoiceSessionState
+  changed: boolean
+}
+
+interface UtteranceClaimResult {
+  state: VoiceSessionState
+  shouldStopListening: boolean
+  transcriptToSend: string | null
+}
+
+// Pure voice-session state transitions (kept module-scoped so Next.js page exports stay valid)
+
+function createInitialVoiceState(): VoiceSessionState {
+  return {
+    utteranceId: 0,
+    isListening: false,
+    isProcessing: false,
+    speechDetected: false,
+    baseTranscript: "",
+    transcript: "",
+    lastSpeechAt: 0,
   }
+}
+
+function beginListeningSession(state: VoiceSessionState, now: number): VoiceSessionState {
+  return {
+    utteranceId: state.utteranceId + 1,
+    isListening: true,
+    isProcessing: false,
+    speechDetected: false,
+    baseTranscript: "",
+    transcript: "",
+    lastSpeechAt: now,
+  }
+}
+
+function cancelListeningSession(state: VoiceSessionState): VoiceSessionState {
+  return {
+    ...state,
+    isListening: false,
+    speechDetected: false,
+    baseTranscript: "",
+    transcript: "",
+  }
+}
+
+function recordTranscriptResult(
+  state: VoiceSessionState,
+  segments: readonly string[],
+  now: number,
+): TranscriptUpdateResult {
+  if (!state.isListening || state.isProcessing) {
+    return { state, changed: false }
+  }
+
+  const parts: string[] = []
+  const trimmedBase = state.baseTranscript.trim()
+  if (trimmedBase) {
+    parts.push(trimmedBase)
+  }
+
+  for (const segment of segments) {
+    const trimmed = segment.trim()
+    if (trimmed) {
+      parts.push(trimmed)
+    }
+  }
+
+  const nextTranscript = parts.join(" ")
+  if (!nextTranscript || nextTranscript === state.transcript) {
+    return { state, changed: false }
+  }
+
+  return {
+    state: {
+      ...state,
+      transcript: nextTranscript,
+      lastSpeechAt: now,
+      speechDetected: true,
+    },
+    changed: true,
+  }
+}
+
+function preserveTranscriptForRestart(state: VoiceSessionState): VoiceSessionState {
+  return {
+    ...state,
+    baseTranscript: state.transcript,
+  }
+}
+
+function claimUtteranceForProcessing(
+  state: VoiceSessionState,
+  expectedUtteranceId?: number,
+): UtteranceClaimResult {
+  if (expectedUtteranceId !== undefined && state.utteranceId !== expectedUtteranceId) {
+    return { state, shouldStopListening: false, transcriptToSend: null }
+  }
+
+  if (!state.isListening || state.isProcessing) {
+    return { state, shouldStopListening: false, transcriptToSend: null }
+  }
+
+  const trimmed = state.transcript.trim()
+  if (trimmed.length > 0) {
+    return {
+      state: {
+        ...state,
+        isListening: false,
+        isProcessing: true,
+        baseTranscript: "",
+        transcript: "",
+      },
+      shouldStopListening: true,
+      transcriptToSend: trimmed,
+    }
+  }
+
+  return {
+    state: {
+      ...state,
+      isListening: false,
+      isProcessing: false,
+      speechDetected: false,
+      baseTranscript: "",
+      transcript: "",
+    },
+    shouldStopListening: true,
+    transcriptToSend: null,
+  }
+}
+
+function finishProcessing(state: VoiceSessionState): VoiceSessionState {
+  return {
+    ...state,
+    isProcessing: false,
+  }
+}
+
+function evaluateSilenceCheck(state: VoiceSessionState, now: number): "none" | "process" | "stop-idle" {
+  if (!state.isListening || state.isProcessing) {
+    return "none"
+  }
+
+  const silenceDuration = now - state.lastSpeechAt
+  const hasTranscript = state.transcript.trim().length > 0
+
+  if (hasTranscript && state.speechDetected && silenceDuration > SPEECH_SILENCE_TIMEOUT_MS) {
+    return "process"
+  }
+
+  if (!hasTranscript && silenceDuration > NO_SPEECH_IDLE_TIMEOUT_MS) {
+    return "stop-idle"
+  }
+
+  return "none"
+}
+
+function evaluateRecognitionEnd(state: VoiceSessionState, now: number): "none" | "process" | "restart" {
+  if (!state.isListening || state.isProcessing || !state.speechDetected || !state.transcript.trim()) {
+    return "none"
+  }
+
+  const silenceDuration = now - state.lastSpeechAt
+  return silenceDuration > RECOGNITION_END_SILENCE_MS ? "process" : "restart"
+}
+
+function appendChatMessage(
+  history: readonly ChatMessage[],
+  message: ChatMessage,
+): { messages: ChatMessage[]; apiMessages: Message[] } {
+  const messages = [...history, message]
+  // Trim the outgoing history to the limits the server enforces
+  const apiMessages = limitHistory(messages.map(({ role, content }) => ({ role, content })))
+  return { messages, apiMessages }
 }
 
 export default function Sato() {
@@ -23,339 +216,465 @@ export default function Sato() {
   const [isListening, setIsListening] = useState(false)
   const [isPlaying, setIsPlaying] = useState(false)
   const [transcript, setTranscript] = useState("")
-  const [messages, setMessages] = useState<Message[]>([])
+  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [isProcessing, setIsProcessing] = useState(false)
   const [status, setStatus] = useState<"idle" | "listening" | "processing" | "speaking">("idle")
   const [recognitionSupported, setRecognitionSupported] = useState(true)
 
-  const recognitionRef = useRef<any>(null)
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const silenceTimerRef = useRef<NodeJS.Timeout | null>([])
-  const lastSpeechTimestampRef = useRef<number>(Date.now())
+  const messagesRef = useRef<ChatMessage[]>([])
+  const messageCounterRef = useRef<number>(0)
+  const voiceStateRef = useRef<VoiceSessionState>(createInitialVoiceState())
+  const silenceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const speechEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioSourceRef = useRef<string | null>(null)
-  const recognitionInitializedRef = useRef<boolean>(false)
-  const speechDetectedRef = useRef<boolean>(false)
-  const processingRef = useRef<boolean>(false)
+  const isMountedRef = useRef<boolean>(false)
 
-  // Initialize audio element
+  const createMessageId = useCallback(() => {
+    messageCounterRef.current += 1
+    return `msg-${messageCounterRef.current}`
+  }, [])
+
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      clearInterval(silenceTimerRef.current)
+      silenceTimerRef.current = null
+    }
+  }, [])
+
+  const clearSpeechEndTimer = useCallback(() => {
+    if (speechEndTimerRef.current !== null) {
+      clearTimeout(speechEndTimerRef.current)
+      speechEndTimerRef.current = null
+    }
+  }, [])
+
+  const clearListeningTimers = useCallback(() => {
+    clearSilenceTimer()
+    clearSpeechEndTimer()
+  }, [clearSilenceTimer, clearSpeechEndTimer])
+
+  const stopRecognition = useCallback((abort = false) => {
+    const recognition = recognitionRef.current
+    if (!recognition) return
+
+    try {
+      if (abort && typeof recognition.abort === "function") {
+        recognition.abort()
+      } else {
+        recognition.stop()
+      }
+    } catch {
+      // Ignore errors when stopping an inactive recognition instance
+    }
+  }, [])
+
+  const playAudio = useCallback((source: string) => {
+    const audio = audioRef.current
+    if (!audio) {
+      if (isMountedRef.current) {
+        setStatus("idle")
+      }
+      return
+    }
+
+    audio.src = source
+    audio.play().catch((error) => {
+      console.error("Error playing audio:", error)
+      if (isMountedRef.current) {
+        setStatus("idle")
+      }
+    })
+  }, [])
+
+  const stopListeningIdle = useCallback(() => {
+    clearListeningTimers()
+    voiceStateRef.current = cancelListeningSession(voiceStateRef.current)
+    stopRecognition()
+    if (isMountedRef.current) {
+      setIsListening(false)
+      setTranscript("")
+      setStatus("idle")
+    }
+  }, [clearListeningTimers, stopRecognition])
+
+  const handleSendMessage = useCallback(
+    async (utteranceText: string) => {
+      const userMessage: ChatMessage = {
+        id: createMessageId(),
+        role: "user",
+        content: utteranceText,
+      }
+
+      const { messages: withUserMessage, apiMessages } = appendChatMessage(
+        messagesRef.current,
+        userMessage,
+      )
+      messagesRef.current = withUserMessage
+      audioSourceRef.current = null
+
+      if (isMountedRef.current) {
+        setMessages(withUserMessage)
+        setIsProcessing(true)
+      }
+
+      let assistantReply: string
+      try {
+        assistantReply = await generateText(apiMessages)
+      } catch (error) {
+        console.error("Error generating response:", error)
+        if (isMountedRef.current) {
+          const errorAssistantMessage: ChatMessage = {
+            id: createMessageId(),
+            role: "assistant",
+            content: ERROR_REPLY_TEXT,
+          }
+          const { messages: withError } = appendChatMessage(
+            messagesRef.current,
+            errorAssistantMessage,
+          )
+          messagesRef.current = withError
+          setMessages(withError)
+          setStatus("idle")
+          setIsProcessing(false)
+        }
+        voiceStateRef.current = finishProcessing(voiceStateRef.current)
+        return
+      }
+
+      if (!isMountedRef.current) {
+        voiceStateRef.current = finishProcessing(voiceStateRef.current)
+        return
+      }
+
+      const assistantMessage: ChatMessage = {
+        id: createMessageId(),
+        role: "assistant",
+        content: assistantReply,
+      }
+      const { messages: withAssistantMessage } = appendChatMessage(
+        messagesRef.current,
+        assistantMessage,
+      )
+      messagesRef.current = withAssistantMessage
+      setMessages(withAssistantMessage)
+
+      try {
+        const base64Audio = await generateSpeech(assistantReply)
+        if (!isMountedRef.current) {
+          return
+        }
+
+        const audioSource = `data:audio/mp3;base64,${base64Audio}`
+        audioSourceRef.current = audioSource
+        playAudio(audioSource)
+      } catch (error) {
+        console.error("Error generating speech:", error)
+        if (isMountedRef.current) {
+          setStatus("idle")
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setIsProcessing(false)
+        }
+        voiceStateRef.current = finishProcessing(voiceStateRef.current)
+      }
+    },
+    [createMessageId, playAudio],
+  )
+
+  const stopListeningAndProcess = useCallback(
+    async (expectedUtteranceId?: number) => {
+      const claim = claimUtteranceForProcessing(voiceStateRef.current, expectedUtteranceId)
+      if (!claim.shouldStopListening) {
+        return
+      }
+
+      voiceStateRef.current = claim.state
+      clearListeningTimers()
+      stopRecognition()
+
+      if (isMountedRef.current) {
+        setIsListening(false)
+        setTranscript("")
+      }
+
+      if (claim.transcriptToSend) {
+        if (isMountedRef.current) {
+          setStatus("processing")
+        }
+        await handleSendMessage(claim.transcriptToSend)
+      } else if (isMountedRef.current) {
+        setStatus("idle")
+      }
+    },
+    [clearListeningTimers, handleSendMessage, stopRecognition],
+  )
+
+  const startSilenceDetection = useCallback(() => {
+    clearSilenceTimer()
+    const utteranceId = voiceStateRef.current.utteranceId
+
+    silenceTimerRef.current = setInterval(() => {
+      if (!isMountedRef.current) {
+        clearListeningTimers()
+        return
+      }
+
+      const current = voiceStateRef.current
+      if (current.utteranceId !== utteranceId) {
+        clearSilenceTimer()
+        return
+      }
+
+      const now = Date.now()
+      const decision = evaluateSilenceCheck(current, now)
+      if (decision === "process") {
+        console.log(`Processing after ${now - current.lastSpeechAt}ms of silence`)
+        void stopListeningAndProcess(utteranceId)
+      } else if (decision === "stop-idle") {
+        console.log("No speech detected for 2 seconds, stopping")
+        stopListeningIdle()
+      }
+    }, SILENCE_CHECK_INTERVAL_MS)
+  }, [clearListeningTimers, clearSilenceTimer, stopListeningAndProcess, stopListeningIdle])
+
+  // Initialise audio element once
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      audioRef.current = new Audio()
+    if (typeof window === "undefined") return
 
-      audioRef.current.onplay = () => {
-        setIsPlaying(true)
-        setStatus("speaking")
-      }
+    const audio = new Audio()
+    audioRef.current = audio
 
-      audioRef.current.onended = () => {
-        setIsPlaying(false)
-        setStatus("idle")
-      }
+    audio.onplay = () => {
+      setIsPlaying(true)
+      setStatus("speaking")
+    }
 
-      audioRef.current.onerror = () => {
-        setIsPlaying(false)
-        setStatus("idle")
-      }
+    audio.onended = () => {
+      setIsPlaying(false)
+      setStatus("idle")
+    }
+
+    audio.onerror = () => {
+      setIsPlaying(false)
+      setStatus("idle")
     }
 
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause()
-        audioRef.current.src = ""
+      audio.onplay = null
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+      audio.src = ""
+      if (audioRef.current === audio) {
+        audioRef.current = null
       }
     }
   }, [])
 
-  // Initialize speech recognition once
+  // Initialise speech recognition and attach long-lived handlers once on mount
   useEffect(() => {
-    if (
-      typeof window !== "undefined" &&
-      !recognitionInitializedRef.current &&
-      (window.SpeechRecognition || window.webkitSpeechRecognition)
-    ) {
-      try {
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-        recognitionRef.current = new SpeechRecognition()
-        recognitionRef.current.continuous = true
-        recognitionRef.current.interimResults = true
-        recognitionRef.current.lang = "en-US"
+    isMountedRef.current = true
 
-        recognitionInitializedRef.current = true
-        setRecognitionSupported(true)
-      } catch (error) {
-        console.error("Error initializing speech recognition:", error)
-        setRecognitionSupported(false)
-      }
-    } else if (typeof window !== "undefined" && !window.SpeechRecognition && !window.webkitSpeechRecognition) {
+    if (typeof window === "undefined") return
+
+    const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognitionCtor) {
       setRecognitionSupported(false)
-    }
-  }, [])
-
-  // Set up speech recognition event handlers when listening state changes
-  useEffect(() => {
-    if (!recognitionRef.current || !recognitionSupported) return
-
-    const handleSpeechStart = () => {
-      console.log("Speech recognition started")
-      lastSpeechTimestampRef.current = Date.now()
-      speechDetectedRef.current = false
-    }
-
-    const handleSpeechResult = (event) => {
-      const current = event.resultIndex
-      const result = event.results[current]
-      const transcriptText = result[0].transcript
-
-      // Only update if we have new content
-      if (transcriptText.trim() !== transcript.trim()) {
-        setTranscript(transcriptText)
-        lastSpeechTimestampRef.current = Date.now()
-        speechDetectedRef.current = true
-        console.log("Speech detected:", transcriptText)
+      return () => {
+        isMountedRef.current = false
+        clearListeningTimers()
       }
     }
 
-    const handleSpeechEnd = () => {
-      console.log("Speech recognition ended")
+    let recognition: SpeechRecognitionInstance | null = null
+    try {
+      recognition = new SpeechRecognitionCtor()
+      recognition.continuous = true
+      recognition.interimResults = true
+      recognition.lang = "en-US"
+      recognitionRef.current = recognition
+      setRecognitionSupported(true)
+    } catch (error) {
+      console.error("Error initialising speech recognition:", error)
+      setRecognitionSupported(false)
+      return () => {
+        isMountedRef.current = false
+        clearListeningTimers()
+      }
+    }
 
-      // If we've detected speech and we're still in listening mode, check if we should process
-      if (isListening && speechDetectedRef.current && transcript.trim() && !processingRef.current) {
-        const silenceDuration = Date.now() - lastSpeechTimestampRef.current
-        console.log(`Silence duration at end: ${silenceDuration}ms`)
-
-        if (silenceDuration > 1000) {
-          console.log("Processing after speech end")
-          stopListeningAndProcess()
-        } else {
-          // Try to restart recognition to keep listening
-          try {
-            recognitionRef.current?.start()
-          } catch (error) {
-            console.error("Error restarting recognition:", error)
-          }
+    recognition.onstart = () => {
+      if (!isMountedRef.current || !voiceStateRef.current.isListening) return
+      console.log("Speech recognition started")
+      // Preserve lastSpeechAt when restarting mid-utterance so silence detection still fires
+      if (!voiceStateRef.current.speechDetected) {
+        voiceStateRef.current = {
+          ...voiceStateRef.current,
+          lastSpeechAt: Date.now(),
         }
       }
     }
 
-    const handleSpeechError = (event) => {
+    recognition.onresult = (event: SpeechRecognitionEvent) => {
+      if (!isMountedRef.current) return
+
+      const segments: string[] = []
+      for (let i = 0; i < event.results.length; i++) {
+        const segment = event.results[i]?.[0]?.transcript
+        if (segment) {
+          segments.push(segment)
+        }
+      }
+
+      const { state: nextState, changed } = recordTranscriptResult(
+        voiceStateRef.current,
+        segments,
+        Date.now(),
+      )
+      voiceStateRef.current = nextState
+
+      if (changed) {
+        // Cancel any pending post-speech timeout because the user is still speaking
+        clearSpeechEndTimer()
+        setTranscript(nextState.transcript)
+        console.log("Speech detected:", nextState.transcript)
+      }
+    }
+
+    recognition.onend = () => {
+      if (!isMountedRef.current) return
+      console.log("Speech recognition ended")
+
+      const now = Date.now()
+      const current = voiceStateRef.current
+      const decision = evaluateRecognitionEnd(current, now)
+
+      if (decision === "process") {
+        console.log(`Silence duration at end: ${now - current.lastSpeechAt}ms`)
+        console.log("Processing after speech end")
+        void stopListeningAndProcess(current.utteranceId)
+      } else if (decision === "restart") {
+        console.log(`Silence duration at end: ${now - current.lastSpeechAt}ms`)
+        voiceStateRef.current = preserveTranscriptForRestart(current)
+        try {
+          recognitionRef.current?.start()
+        } catch (error) {
+          console.error("Error restarting recognition:", error)
+        }
+      }
+    }
+
+    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      if (!isMountedRef.current) return
+
       if (event.error === "aborted") {
-        // This is often triggered when starting/stopping quickly, we can ignore it
+        // Often triggered when stopping or restarting quickly
         return
       }
 
       if (event.error === "no-speech") {
-        // No speech detected, check if we should stop listening
-        const silenceDuration = Date.now() - lastSpeechTimestampRef.current
-        if (silenceDuration > 3000 && isListening && !processingRef.current) {
+        const current = voiceStateRef.current
+        const silenceDuration = Date.now() - current.lastSpeechAt
+        if (
+          silenceDuration > NO_SPEECH_ERROR_TIMEOUT_MS &&
+          current.isListening &&
+          !current.isProcessing
+        ) {
           console.log("No speech detected for 3 seconds, stopping")
-          stopListeningAndProcess()
+          void stopListeningAndProcess(current.utteranceId)
         }
         return
       }
 
       console.error("Speech recognition error:", event.error)
 
-      // For other errors, reset the listening state
-      if (isListening) {
-        setIsListening(false)
-        setStatus("idle")
+      if (voiceStateRef.current.isListening) {
+        stopListeningIdle()
       }
     }
 
-    // Add event listeners
-    recognitionRef.current.onstart = handleSpeechStart
-    recognitionRef.current.onresult = handleSpeechResult
-    recognitionRef.current.onend = handleSpeechEnd
-    recognitionRef.current.onerror = handleSpeechError
-    recognitionRef.current.onspeechend = () => {
+    recognition.onspeechend = () => {
+      if (!isMountedRef.current) return
       console.log("Speech ended event")
-      // This event fires when the user stops speaking
-      if (isListening && speechDetectedRef.current && transcript.trim() && !processingRef.current) {
-        console.log("Processing after speech ended event")
-        setTimeout(() => {
-          stopListeningAndProcess()
-        }, 1000) // Wait 1 second after speech ends before processing
-      }
-    }
 
-    // Start silence detection if we're listening
-    if (isListening) {
-      startSilenceDetection()
-    } else {
-      // Clean up silence detection if we're not listening
-      if (silenceTimerRef.current) {
-        clearInterval(silenceTimerRef.current)
-        silenceTimerRef.current = null
+      const current = voiceStateRef.current
+      if (
+        current.isListening &&
+        current.speechDetected &&
+        current.transcript.trim() &&
+        !current.isProcessing
+      ) {
+        console.log("Processing after speech ended event")
+        clearSpeechEndTimer()
+        const utteranceId = current.utteranceId
+        speechEndTimerRef.current = setTimeout(() => {
+          speechEndTimerRef.current = null
+          void stopListeningAndProcess(utteranceId)
+        }, SPEECH_END_DELAY_MS)
       }
     }
 
     return () => {
-      // Clean up silence detection
-      if (silenceTimerRef.current) {
-        clearInterval(silenceTimerRef.current)
-        silenceTimerRef.current = null
+      isMountedRef.current = false
+      clearListeningTimers()
+      voiceStateRef.current = cancelListeningSession(voiceStateRef.current)
+
+      if (recognition) {
+        recognition.onstart = null
+        recognition.onresult = null
+        recognition.onend = null
+        recognition.onerror = null
+        recognition.onspeechend = null
+        try {
+          if (typeof recognition.abort === "function") {
+            recognition.abort()
+          } else {
+            recognition.stop()
+          }
+        } catch {
+          // Ignore errors when stopping an inactive recognition instance
+        }
+      }
+
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null
       }
     }
-  }, [isListening, transcript, recognitionSupported])
+  }, [clearListeningTimers, clearSpeechEndTimer, stopListeningAndProcess, stopListeningIdle])
 
   // Scroll to bottom when messages change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [messages])
 
-  // Silence detection function
-  const startSilenceDetection = () => {
-    if (silenceTimerRef.current) {
-      clearInterval(silenceTimerRef.current)
-    }
-
-    lastSpeechTimestampRef.current = Date.now()
-
-    // Check for silence every 300ms
-    silenceTimerRef.current = setInterval(() => {
-      const now = Date.now()
-      const silenceDuration = now - lastSpeechTimestampRef.current
-
-      // If we have transcript and 1.5 seconds of silence, process it
-      if (
-        transcript.trim() &&
-        speechDetectedRef.current &&
-        silenceDuration > 1500 &&
-        isListening &&
-        !processingRef.current
-      ) {
-        console.log(`Processing after ${silenceDuration}ms of silence`)
-        stopListeningAndProcess()
-      }
-      // If we've been listening for more than 1.5 seconds with no transcript, stop
-      else if (!transcript.trim() && silenceDuration > 2000 && isListening && !processingRef.current) {
-        console.log("No speech detected for 2 seconds, stopping")
-        setIsListening(false)
-        setStatus("idle")
-        if (recognitionRef.current) {
-          try {
-            recognitionRef.current.stop()
-          } catch (error) {
-            // Ignore errors when stopping
-          }
-        }
-      }
-    }, 300)
-  }
-
   const startListening = () => {
-    if (!recognitionSupported) {
-      alert("Speech recognition is not supported in your browser. Please try Chrome, Edge, or Safari.")
+    if (!recognitionSupported || !recognitionRef.current) {
       return
     }
 
+    const current = voiceStateRef.current
+    if (current.isListening || current.isProcessing) {
+      return
+    }
+
+    clearListeningTimers()
+    voiceStateRef.current = beginListeningSession(current, Date.now())
     setTranscript("")
     setIsListening(true)
     setStatus("listening")
-    lastSpeechTimestampRef.current = Date.now()
-    speechDetectedRef.current = false
-    processingRef.current = false
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.start()
-      } catch (error) {
-        console.error("Error starting recognition:", error)
-        setIsListening(false)
-        setStatus("idle")
-      }
-    }
-  }
-
-  const stopListeningAndProcess = async () => {
-    // Prevent multiple calls
-    if (processingRef.current || status === "processing") return
-
-    processingRef.current = true
-
-    // Clean up silence detection
-    if (silenceTimerRef.current) {
-      clearInterval(silenceTimerRef.current)
-      silenceTimerRef.current = null
-    }
-
-    // Stop recognition
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop()
-      } catch (error) {
-        // Ignore errors when stopping
-      }
-    }
-
-    setIsListening(false)
-
-    // Only process if we have transcript
-    if (transcript.trim()) {
-      setStatus("processing")
-      await handleSendMessage()
-    } else {
-      setStatus("idle")
-      processingRef.current = false
-    }
-  }
-
-  const handleSendMessage = async () => {
-    if (!transcript.trim()) {
-      processingRef.current = false
-      return
-    }
-
-    const userMessage: Message = { role: "user", content: transcript.trim() }
-    const currentTranscript = transcript.trim()
-
-    // Clear transcript immediately to prevent duplicates
-    setTranscript("")
-
-    // Add user message to conversation history
-    setMessages((prev) => [...prev, userMessage])
-    setIsProcessing(true)
 
     try {
-      // Create messages array for API call, within the limits the server enforces
-      const messagesForAPI = limitHistory([...messages, userMessage])
-
-      // Generate text response with recent conversation history
-      const response = await generateText(messagesForAPI)
-
-      // Add assistant response to conversation history
-      const assistantMessage: Message = { role: "assistant", content: response }
-      setMessages((prev) => [...prev, assistantMessage])
-
-      // Generate speech from the response
-      const base64Audio = await generateSpeech(response)
-
-      // Create audio source from base64
-      const audioSource = `data:audio/mp3;base64,${base64Audio}`
-      audioSourceRef.current = audioSource
-
-      // Play the audio
-      playAudio(audioSource)
+      recognitionRef.current.start()
+      startSilenceDetection()
     } catch (error) {
-      console.error("Error generating response:", error)
-      const errorMessage = "Sorry, I encountered an error processing your request."
-      const assistantMessage: Message = { role: "assistant", content: errorMessage }
-      setMessages((prev) => [...prev, assistantMessage])
+      console.error("Error starting recognition:", error)
+      voiceStateRef.current = cancelListeningSession(voiceStateRef.current)
+      setIsListening(false)
       setStatus("idle")
-    } finally {
-      setIsProcessing(false)
-      processingRef.current = false
-    }
-  }
-
-  const playAudio = (source: string) => {
-    if (audioRef.current) {
-      audioRef.current.src = source
-      audioRef.current.play().catch((error) => {
-        console.error("Error playing audio:", error)
-        setStatus("idle")
-      })
     }
   }
 
@@ -367,20 +686,25 @@ export default function Sato() {
       setStatus("idle")
     } else if (audioSourceRef.current) {
       playAudio(audioSourceRef.current)
-    } else if (messages.length > 0) {
-      // If no audio source but we have messages, regenerate speech for the last message
-      const lastAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant")
+    } else if (messagesRef.current.length > 0) {
+      // If no audio source is cached, regenerate speech for the last assistant message
+      const lastAssistantMessage = [...messagesRef.current]
+        .reverse()
+        .find((m) => m.role === "assistant")
       if (lastAssistantMessage) {
         setStatus("processing")
         generateSpeech(lastAssistantMessage.content)
           .then((base64Audio) => {
+            if (!isMountedRef.current) return
             const audioSource = `data:audio/mp3;base64,${base64Audio}`
             audioSourceRef.current = audioSource
             playAudio(audioSource)
           })
           .catch((error) => {
             console.error("Error regenerating speech:", error)
-            setStatus("idle")
+            if (isMountedRef.current) {
+              setStatus("idle")
+            }
           })
       }
     }
@@ -399,25 +723,20 @@ export default function Sato() {
     }
   }
 
-  // Filter out duplicate messages for rendering
-  const uniqueMessages = messages.filter(
-    (message, index, self) => index === self.findIndex((m) => m.content === message.content && m.role === message.role),
-  )
-
   const handleLogout = async () => {
-    if (isListening) {
-      // Stop recognition if active
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop()
-        } catch (error) {
-          // Ignore errors when stopping
-        }
-      }
+    clearListeningTimers()
+    if (voiceStateRef.current.isListening) {
+      voiceStateRef.current = cancelListeningSession(voiceStateRef.current)
+      setIsListening(false)
+      setTranscript("")
+      setStatus("idle")
     }
+    stopRecognition(true)
 
-    if (isPlaying && audioRef.current) {
+    if (audioRef.current) {
       audioRef.current.pause()
+      audioRef.current.currentTime = 0
+      setIsPlaying(false)
     }
 
     await signOut()
@@ -443,15 +762,15 @@ export default function Sato() {
         </CardHeader>
         <CardContent className="flex-grow overflow-auto p-4">
           <div className="space-y-4">
-            {uniqueMessages.length === 0 ? (
+            {messages.length === 0 ? (
               <div className="text-center text-muted-foreground py-8">
                 {recognitionSupported
                   ? "Press the microphone button and start speaking"
                   : "Speech recognition is not supported in your browser. Please try Chrome, Edge, or Safari."}
               </div>
             ) : (
-              uniqueMessages.map((message, index) => (
-                <div key={index} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
+              messages.map((message) => (
+                <div key={message.id} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
                   <div
                     className={`max-w-[80%] rounded-lg p-3 ${
                       message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted"
@@ -494,7 +813,7 @@ export default function Sato() {
             <Button
               variant={isListening ? "destructive" : "default"}
               size="icon"
-              onClick={isListening ? stopListeningAndProcess : startListening}
+              onClick={isListening ? () => void stopListeningAndProcess() : startListening}
               disabled={status === "processing" || status === "speaking" || !recognitionSupported}
               className="h-16 w-16 rounded-full"
             >
