@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react"
 import { Mic, MicOff, Volume2, VolumeX, Loader2, LogOut } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/components/ui/card"
 import { SatoLogo } from "@/components/sato-logo"
@@ -38,6 +39,7 @@ export default function Sato() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [isProcessing, setIsProcessing] = useState(false)
   const [status, setStatus] = useState<"idle" | "listening" | "processing" | "speaking">("idle")
+  const [signOutFailed, setSignOutFailed] = useState(false)
   const [recognitionSupported, setRecognitionSupported] = useState(true)
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null)
@@ -592,7 +594,12 @@ export default function Sato() {
       setIsPlaying(false)
     }
 
-    await signOut()
+    setSignOutFailed(false)
+    const { error } = await signOut()
+    if (error) {
+      console.error("Error signing out:", error)
+      setSignOutFailed(true)
+    }
   }
 
   return (
@@ -603,6 +610,12 @@ export default function Sato() {
           <LogOut className="h-[1.2rem] w-[1.2rem]" />
         </Button>
       </div>
+
+      {signOutFailed && (
+        <Alert variant="destructive" className="mb-4 max-w-3xl">
+          <AlertDescription>You are still signed in: signing out failed. Please try again.</AlertDescription>
+        </Alert>
+      )}
 
       <Card className="w-full max-w-3xl h-[80vh] flex flex-col">
         <CardHeader className="bg-gradient-to-r from-neutral-800 to-neutral-900 text-white rounded-t-lg">
