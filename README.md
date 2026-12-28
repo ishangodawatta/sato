@@ -29,7 +29,7 @@ Other tech:
 1. Copy `.env.example` to `.env.local` and fill in the four values. All are required; the build fails if either Supabase variable is missing.
 2. Run `pnpm install`, then `pnpm dev`.
 
-Unit tests: `node --test lib/validation.test.mjs lib/supabase/env.test.mjs` (Node 22.18 or later).
+Checks: `pnpm typecheck` and `pnpm test` (Node 22.18 or later). CI runs both, then `pnpm build`.
 
 ## Authentication
 
