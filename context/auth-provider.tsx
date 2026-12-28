@@ -10,6 +10,8 @@ type AuthContextType = {
   isLoading: boolean
   signIn: (email: string, password: string) => Promise<{ error: any }>
   signOut: () => Promise<void>
+  /** Call when the server reports that the session is no longer valid. */
+  endSession: () => void
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -78,7 +80,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  return <AuthContext.Provider value={{ isAuthenticated, isLoading, signIn, signOut }}>{children}</AuthContext.Provider>
+  // A full page load, because this provider still believes the user is signed in.
+  // The middleware removes any refused session cookie on the way.
+  const endSession = () => window.location.assign("/?reason=session-ended")
+
+  return (
+    <AuthContext.Provider value={{ isAuthenticated, isLoading, signIn, signOut, endSession }}>
+      {children}
+    </AuthContext.Provider>
+  )
 }
 
 export const useAuth = () => {

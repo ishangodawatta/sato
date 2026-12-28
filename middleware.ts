@@ -27,7 +27,11 @@ export async function middleware(request: NextRequest) {
   if (data.user) return response
 
   const { pathname } = request.nextUrl
-  const isProtected = PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))
+  // Server actions check the user themselves. Redirecting their requests would stop
+  // them from telling the page that the session has ended.
+  const isServerAction = request.method === "POST" && request.headers.has("next-action")
+  const isProtected =
+    !isServerAction && PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))
 
   if (isAuthUnavailable(error)) {
     const unavailable = isProtected

@@ -11,11 +11,17 @@ import { type Message, messagesSchema, speechTextSchema } from "@/lib/validation
 const SYSTEM_PROMPT =
   "You are Sato, a helpful and friendly voice assistant. Keep your responses concise and conversational. Use a lively, positive tone that's engaging without being over-the-top. Add a touch of enthusiasm to your responses and occasionally use expressions like 'Great question!' to sound more engaging. Limit your responses to 2-3 sentences when possible."
 
+// Why the user was refused is returned, not thrown, because Next.js hides the
+// messages of thrown errors from the browser in production.
+export type ActionResult = { status: "ok"; value: string } | { status: "unauthenticated" | "unavailable" }
+
 // Server actions are public HTTP endpoints. Each one must check the user and
 // validate its arguments at run time; the TypeScript types are not enforced.
 
-export async function generateText(messages: Message[]): Promise<string> {
-  await requireUser()
+export async function generateText(messages: Message[]): Promise<ActionResult> {
+  const { status } = await getAuthState()
+  if (status !== "authenticated") return { status }
+
   const conversation = parseInput(messagesSchema, messages)
 
   try {
@@ -27,15 +33,17 @@ export async function generateText(messages: Message[]): Promise<string> {
       maxTokens: 300,
     })
 
-    return response.text
+    return { status: "ok", value: response.text }
   } catch (error) {
     console.error("Error generating text:", error)
-    return "Sorry, I encountered an error processing your request."
+    return { status: "ok", value: "Sorry, I encountered an error processing your request." }
   }
 }
 
-export async function generateSpeech(text: string): Promise<string> {
-  await requireUser()
+export async function generateSpeech(text: string): Promise<ActionResult> {
+  const { status } = await getAuthState()
+  if (status !== "authenticated") return { status }
+
   const speechText = parseInput(speechTextSchema, text)
 
   try {
@@ -86,16 +94,12 @@ export async function generateSpeech(text: string): Promise<string> {
     // Convert to base64
     const base64Audio = Buffer.from(audioData).toString("base64")
 
-    return base64Audio
+    return { status: "ok", value: base64Audio }
   } catch (error) {
     console.error("Error generating speech:", error)
     // The detail stays in the server log; upstream errors must not reach the client.
     throw new Error("Failed to generate speech")
   }
-}
-
-async function requireUser(): Promise<void> {
-  if ((await getAuthState()).status !== "authenticated") throw new Error("Unauthorised")
 }
 
 function parseInput<T>(schema: ZodType<T>, input: unknown): T {

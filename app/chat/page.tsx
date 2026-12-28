@@ -28,9 +28,10 @@ const SPEECH_END_DELAY_MS = 1000
 const NO_SPEECH_ERROR_TIMEOUT_MS = 3000
 
 const ERROR_REPLY_TEXT = "Sorry, I encountered an error processing your request."
+const AUTH_UNAVAILABLE_TEXT = "Sorry, I could not check your sign-in just now. Please try again in a moment."
 
 export default function Sato() {
-  const { signOut } = useAuth()
+  const { signOut, endSession } = useAuth()
   const [isListening, setIsListening] = useState(false)
   const [isPlaying, setIsPlaying] = useState(false)
   const [transcript, setTranscript] = useState("")
@@ -49,6 +50,12 @@ export default function Sato() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioSourceRef = useRef<string | null>(null)
   const isMountedRef = useRef<boolean>(false)
+
+  // Held in a ref so that the long-lived recognition handlers do not depend on it
+  const endSessionRef = useRef(endSession)
+  useEffect(() => {
+    endSessionRef.current = endSession
+  }, [endSession])
 
   const createMessageId = useCallback(() => {
     messageCounterRef.current += 1
@@ -138,16 +145,30 @@ export default function Sato() {
         setIsProcessing(true)
       }
 
-      let assistantReply: string
+      let assistantReply: string | null = null
+      let errorText = ERROR_REPLY_TEXT
       try {
-        assistantReply = await generateText(apiMessages)
+        const result = await generateText(apiMessages)
+        if (result.status === "unauthenticated") {
+          // Leaving the page, so stay in the processing state
+          endSessionRef.current()
+          return
+        }
+        if (result.status === "ok") {
+          assistantReply = result.value
+        } else {
+          errorText = AUTH_UNAVAILABLE_TEXT
+        }
       } catch (error) {
         console.error("Error generating response:", error)
+      }
+
+      if (assistantReply === null) {
         if (isMountedRef.current) {
           const errorAssistantMessage: ChatMessage = {
             id: createMessageId(),
             role: "assistant",
-            content: ERROR_REPLY_TEXT,
+            content: errorText,
           }
           const { messages: withError } = appendChatMessage(
             messagesRef.current,
@@ -180,12 +201,19 @@ export default function Sato() {
       setMessages(withAssistantMessage)
 
       try {
-        const base64Audio = await generateSpeech(assistantReply)
+        const speech = await generateSpeech(assistantReply)
         if (!isMountedRef.current) {
           return
         }
+        if (speech.status === "unauthenticated") {
+          endSessionRef.current()
+          return
+        }
+        if (speech.status !== "ok") {
+          throw new Error("The sign-in service is unavailable")
+        }
 
-        const audioSource = `data:audio/mp3;base64,${base64Audio}`
+        const audioSource = `data:audio/mp3;base64,${speech.value}`
         audioSourceRef.current = audioSource
         playAudio(audioSource)
       } catch (error) {
@@ -512,9 +540,16 @@ export default function Sato() {
       if (lastAssistantMessage) {
         setStatus("processing")
         generateSpeech(lastAssistantMessage.content)
-          .then((base64Audio) => {
+          .then((speech) => {
             if (!isMountedRef.current) return
-            const audioSource = `data:audio/mp3;base64,${base64Audio}`
+            if (speech.status === "unauthenticated") {
+              endSession()
+              return
+            }
+            if (speech.status !== "ok") {
+              throw new Error("The sign-in service is unavailable")
+            }
+            const audioSource = `data:audio/mp3;base64,${speech.value}`
             audioSourceRef.current = audioSource
             playAudio(audioSource)
           })

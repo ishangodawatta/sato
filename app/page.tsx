@@ -19,6 +19,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [sessionEnded, setSessionEnded] = useState(false)
+
+  useEffect(() => {
+    setSessionEnded(new URLSearchParams(window.location.search).get("reason") === "session-ended")
+  }, [])
 
   // Redirect if already authenticated
   useEffect(() => {
@@ -82,6 +87,11 @@ export default function LoginPage() {
           </div>
         </CardHeader>
         <CardContent className="pt-6 pb-6">
+          {sessionEnded && !error && (
+            <Alert className="mb-4">
+              <AlertDescription>Your session has ended. Please sign in again.</AlertDescription>
+            </Alert>
+          )}
           {error && (
             <Alert variant="destructive" className="mb-4">
               <AlertDescription>{error}</AlertDescription>

@@ -15,6 +15,7 @@ import { ThemeToggleButton } from "@/components/theme-toggle"
 import { EQChart } from "@/app/eq/components/eq-chart"
 import { FileUpload } from "@/app/eq/components/file-upload"
 import { AudioPlayer } from "@/app/eq/components/audio-player"
+import { useAuth } from "@/context/auth-provider"
 import { eqAudioMetadataSchema } from "@/lib/validation"
 
 export interface EQBand {
@@ -32,6 +33,7 @@ export interface EQSuggestion {
 }
 
 export default function EQPage() {
+  const { endSession } = useAuth()
   const [audioFile, setAudioFile] = useState<File | null>(null)
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
@@ -159,6 +161,11 @@ export default function EQPage() {
           type: audioFile.type,
         }),
       })
+
+      if (response.status === 401) {
+        endSession()
+        return
+      }
 
       if (!response.ok) {
         let message = "Failed to process audio"
